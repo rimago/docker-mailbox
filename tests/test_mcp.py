@@ -151,9 +151,7 @@ def test_streamable_http_mcp_initializes_lists_tools_and_calls_mailboxes(
     )
 
 
-def test_search_with_spaces_reaches_imap(
-    tmp_path: Path, imap_connection: Mock
-) -> None:
+def test_search_with_spaces_reaches_imap(tmp_path: Path, imap_connection: Mock) -> None:
     with _client(tmp_path, mailbox="strato") as client:
         mcp = _mcp_request(
             client,
