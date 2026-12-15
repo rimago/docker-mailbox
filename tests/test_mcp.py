@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,13 +29,13 @@ def _state_path(tmp_path, monkeypatch):
     monkeypatch.setenv("MAILBOXD_STATE_PATH", str(tmp_path / "state.db"))
 
 
-def _client(tmp_path: Path) -> TestClient:
+def _client(tmp_path: Path, mailbox: str = "alpha") -> TestClient:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(f"""
 auth:
   tokens: [{_TEST_TOKEN}]
 mailboxes:
-  - name: alpha
+  - name: {mailbox}
     description: Primary mailbox
     imap: {{host: imap.example.com, username: alpha@example.com, password: p}}
     smtp: {{host: smtp.example.com, username: alpha@example.com, password: p,
@@ -148,3 +149,77 @@ def test_streamable_http_mcp_initializes_lists_tools_and_calls_mailboxes(
             "smtp": True,
         }.items()
     )
+
+
+def test_search_with_spaces_reaches_imap(
+    tmp_path: Path, imap_connection: Mock
+) -> None:
+    with _client(tmp_path, mailbox="strato") as client:
+        mcp = _mcp_request(
+            client,
+            1,
+            "tools/call",
+            {
+                "name": "search",
+                "arguments": {"mailbox": "strato", "text": "Fabi Dance", "limit": 50},
+            },
+        )["result"]
+        http = client.get(
+            "/mailboxes/strato/search",
+            headers=_HEADERS,
+            params={"text": "Fabi Dance", "limit": 50},
+        )
+
+    assert not mcp.get("isError")
+    assert http.status_code == 200
+    assert mcp["structuredContent"]["messages"] == http.json()["messages"] == []
+    assert imap_connection.uid.call_args_list == [
+        call("SEARCH", "TEXT", '"Fabi Dance"'),
+        call("SEARCH", "TEXT", '"Fabi Dance"'),
+    ]
+
+
+@pytest.mark.parametrize("failure", ["select", "search", "fetch"])
+def test_search_imap_failures_are_sanitized(
+    tmp_path: Path, imap_connection: Mock, failure: str
+) -> None:
+    sensitive = b"EXAMPLE-DO-NOT-USE-server-response"
+    if failure == "select":
+        imap_connection.select.return_value = ("NO", [sensitive])
+
+    def uid(command: str, *args: Any) -> tuple[str, list[bytes]]:
+        if command == "SEARCH":
+            return ("NO", [sensitive]) if failure == "search" else ("OK", [b"1"])
+        return ("NO", [sensitive]) if failure == "fetch" else ("OK", [])
+
+    imap_connection.uid.side_effect = uid
+    expected_error = {"code": "imap_error", "message": "mail server operation failed"}
+    with _client(tmp_path, mailbox="strato") as client:
+        mcp = _mcp_request(
+            client,
+            1,
+            "tools/call",
+            {
+                "name": "search",
+                "arguments": {"mailbox": "strato", "text": "Fabi Dance", "limit": 50},
+            },
+        )["result"]
+        http = client.get(
+            "/mailboxes/strato/search",
+            headers=_HEADERS,
+            params={"text": "Fabi Dance", "limit": 50},
+        )
+
+    assert mcp["isError"] is True
+    assert mcp["structuredContent"] == {"error": expected_error}
+    assert json.loads(mcp["content"][0]["text"]) == {"error": expected_error}
+    assert http.status_code == 502
+    assert http.json()["error"] == expected_error
+    assert sensitive.decode() not in json.dumps(mcp)
+    assert sensitive.decode() not in http.text
+    assert imap_connection.select.call_args_list == [
+        call('"INBOX"', readonly=True),
+        call('"INBOX"', readonly=True),
+    ]
+    if failure != "select":
+        assert imap_connection.uid.call_args_list[0] == call("SEARCH", "TEXT", '"Fabi Dance"')
