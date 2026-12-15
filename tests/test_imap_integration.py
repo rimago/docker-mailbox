@@ -102,6 +102,15 @@ def test_search_messages_structured(imap_factory: Factory) -> None:
     assert any('SUBJECT "Hello"' in c for c in sink.commands)
 
 
+def test_search_messages_text_with_spaces(imap_factory: Factory) -> None:
+    sink, host, port = imap_factory(
+        {1: imap_mock.sample_message("Fabi Dance"), 2: imap_mock.sample_message("Other")}
+    )
+    out = search_messages(_cfg(host, port), text="Fabi Dance", limit=50)
+    assert [m["subject"] for m in out] == ["Fabi Dance"]
+    assert any('UID SEARCH TEXT "Fabi Dance"' in c for c in sink.commands)
+
+
 # --------------------------------------------------------------------------
 # Command injection (issue #1)
 # --------------------------------------------------------------------------
